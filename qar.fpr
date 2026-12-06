@@ -1,0 +1,74 @@
+# qar.fpr -- writing QAR2 app archives (QOS docs/2026-07-19-QA-FORMAT.md)
+# from a manifest and a linked ELF.
+#
+#   QAR2\n<NAME OFFSET SIZE rows>\n\n<sections>
+#   MANIFEST  the TOML manifest, with the ELF's architecture
+#   LOAD      base/entry/execsz/rwoff/imagesz/memsz, sha [extra lines] [relsha]
+#   IMAGE     the flattened load image
+#   RELOC     relocatable archives: u32 little-endian offsets of address words
+#   IMPORT    plugins: the IMPORT rows (asm.fpr importRows)
+
+A = use "asm".
+E = use "elf".
+Reloc = use "reloc".
+L = use "std/list".
+O = use "std/option".
+R = use "std/result".
+S = use "std/string".
+
+# ---- the manifest's architecture --------------------------------------------------
+# The architecture is a packaging fact from the ELF: a manifest that states it
+# must agree, one that does not gets it as its first line. Only lines before
+# the first [table] count.
+archValues manifest =
+  manifest |> S.split "\n"
+  |> L.takeWhile (fn l -> not (S.startsWith "[" (S.trim l)))
+  |> L.filterMap (fn l -> case S.split "=" l of
+      key :: value :: more -> if S.trim key == "architecture" then O.Some (S.trim (S.join "=" (value :: more))) else O.None
+    | _ -> O.None).
+
+declared manifest arch =
+  quoted = "\"{arch}\"";
+  case archValues manifest of
+      Nil -> Ok "architecture = {quoted}\n{manifest}"
+    | v :: Nil -> if v == quoted then Ok manifest else Err "elfqar: manifest architecture differs from the ELF image"
+    | _ -> Err "elfqar: multiple manifest architecture declarations".
+
+# ---- writing ------------------------------------------------------------------------
+loadText io img =
+  "base {img.base}\nentry {img.entry}\nexecsz {img.execsz}\nrwoff {img.rwoff}\nimagesz {io.len img.image}\nmemsz {img.memsz}\nsha {io.sha256 img.image}\n".
+
+archive io parts =
+  rows = L.fold (fn st p -> (off, acc) = st; (name, blob) = p; (off + io.len blob, "{name} {off} {io.len blob}" :: acc)) (0, Nil) parts;
+  (_, table) = rows;
+  io.concat (io.text ("QAR2\n{S.join "\n" (L.reverse table)}\n\n") :: L.map (fn p -> (_, blob) = p; blob) parts).
+
+relocBytes io offs =
+  if L.any (fn o -> o < 0 or o > 4294967295) offs then Err "elfqar: a relocation exceeds the QAR2 offset range"
+  else Ok (io.concat (L.map io.u32le offs)).
+
+# opts: { relocatable : Bool, moved : O.Option b, delta : Int, imports : Bool, extra : String }
+#   relocatable  add RELOC and relsha; the ELF must be linked at 0
+#   moved        the same program linked `delta` higher: every relocation is checked
+#   imports      add IMPORT (a plugin)
+#   extra        lines added to LOAD after sha, e.g. "nativeabi 24\n"
+write io manifest elf opts =
+  E.ident io elf |> R.andThen (fn e ->
+    E.flatten io elf |> R.andThen (fn img ->
+      E.architecture io elf |> R.andThen (declared manifest) |> R.andThen (fn man ->
+        core = [("MANIFEST", io.text man), ("LOAD", io.text (strcat (loadText io img) opts.extra)), ("IMAGE", img.image)];
+        if not opts.relocatable then Ok (archive io core)
+        else if img.base != 0 then Err "elfqar: a relocatable image must be linked at 0"
+        else
+          Reloc.offsets io elf img.base (io.len img.image) |> R.andThen (fn offs ->
+            moved = case opts.moved of
+                O.None -> Ok Unit
+              | O.Some other -> E.flatten io other |> R.andThen (fn o -> Reloc.checkMoved io img.image o.image offs opts.delta (E.word e));
+            moved |> R.andThen (fn u ->
+              relocBytes io offs |> R.andThen (fn reloc ->
+                (if opts.imports then A.importRows io elf img.base else Ok "") |> R.map (fn rows ->
+                  imports = io.text rows;
+                  load = strcat (strcat (loadText io img) opts.extra) "relsha {io.sha256 (io.concat [reloc, imports])}\n";
+                  parts = L.concat [[("MANIFEST", io.text man), ("LOAD", io.text load), ("IMAGE", img.image), ("RELOC", reloc)],
+                                    if opts.imports then [("IMPORT", imports)] else Nil];
+                  archive io parts))))))).

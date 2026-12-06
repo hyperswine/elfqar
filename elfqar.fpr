@@ -1,0 +1,20 @@
+# elfqar -- ELF reading, relocation rules, QOS link assembly and QAR2 archive
+# writing, in one FP-RISC implementation for compiled programs and Sol scripts.
+#
+#   Elf   = use "elfqar/elf".     flatten, symbols, sections, architecture
+#   Reloc = use "elfqar/reloc".   offsets, checkMoved
+#   Asm   = use "elfqar/asm".     importStubs, exportTable, importRows
+#   Qar   = use "elfqar/qar".     write
+#
+# Every function takes `io`, a record of byte primitives for the caller's byte
+# type: elfqar/strio's `io sha256 zeros differences` for String in a compiled
+# program (the host passes its digest, zero fill and difference scan), or
+# elfqar/solio's `io` for Bytes in Sol. Fields:
+#   len : b -> Int                at : b -> Int -> Int (a byte)
+#   slice : b -> Int -> Int -> b  (offset, length)
+#   concat : List b -> b          text : String -> b    str : b -> Int -> Int -> String
+#   nul : b -> Int -> Int         the next zero byte at or after an offset, or -1
+#   u32le : Int -> b              zeros : Int -> b      sha256 : b -> String (hex)
+#   differences : b -> b -> List Int   ascending offsets where two images differ
+
+version = "0.1.0".

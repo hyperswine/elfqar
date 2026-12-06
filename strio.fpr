@@ -1,0 +1,22 @@
+# strio.fpr -- elfqar's byte primitives over a compiled program's String,
+# whose characters are bytes. The host supplies the three that need native
+# speed or a digest:
+#   sha256      : String -> String            lowercase hex SHA-256
+#   zeros       : Int -> String               n zero bytes
+#   differences : String -> String -> List Int  ascending offsets where two
+#                                              equal-length strings differ
+
+B = use "std/binary".
+
+io sha256 zeros differences = {
+  len = fn s -> strlen s,
+  at = fn s o -> charAt s o,
+  slice = fn s o n -> substr s o n,
+  concat = fn xs -> strJoin "" xs,
+  text = fn t -> t,
+  str = fn s o n -> substr s o n,
+  nul = fn s o -> strIndexFrom "\x00" s o,
+  u32le = fn n -> B.putU32le n,
+  zeros = zeros,
+  sha256 = sha256,
+  differences = differences }.
