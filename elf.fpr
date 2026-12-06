@@ -1,0 +1,180 @@
+# elf.fpr -- reading ELF images: identity, fields, the flattened load image,
+# sections and static symbols. ELF32 and ELF64, either byte order.
+#
+# Every function takes `io`, the byte primitives of the caller's runtime
+# (see elfqar.fpr): the same code reads a compiled program's String and a Sol
+# script's Bytes.
+
+L = use "std/list".
+O = use "std/option".
+R = use "std/result".
+Ord = use "std/order".
+
+ptLoad = 1.
+pfX = 1.
+pfW = 2.
+shtSymtab = 2.
+shtRela = 4.
+shtNobits = 8.
+shfAlloc = 2.
+shnUndef = 0.
+shnAbs = 65521.
+stbGlobal = 1.
+stbWeak = 2.
+
+indices n = L.range 0 (n - 1).
+
+hexDigit d = substr "0123456789abcdef" d 1.
+hex n = if n < 16 then hexDigit n else L.fold (fn acc d -> strcat acc (hexDigit d)) "" (digits16 n).
+digits16 n = (L.fold (fn st i -> (v, ds) = st; if v == 0 then st else (v / 16, (v - (v / 16) * 16) :: ds)) (n, Nil) (indices 16) |> snd2).
+snd2 p = (_, b) = p; b.
+
+within io b o n = o >= 0 and n >= 0 and o + n <= io.len b.
+
+# an unsigned field of `width` bytes; callers check the bounds first
+num io b little off width =
+  if width == 1 then io.at b off
+  else if width == 2 then half io b little off
+  else if width == 4 then (if little then half io b True off + half io b True (off + 2) * 65536
+                           else half io b False off * 65536 + half io b False (off + 2))
+  else L.fold (fn acc i -> acc * 256 + io.at b (off + (if little then width - 1 - i else i))) 0 (indices width).
+half io b little off = if little then io.at b off + io.at b (off + 1) * 256 else io.at b off * 256 + io.at b (off + 1).
+
+# ---- identity -------------------------------------------------------------------------
+# { wide, little, machine }: wide is ELF64, little the byte order
+ident io b =
+  if io.len b < 52 or not (L.all (fn p -> (i, v) = p; io.at b i == v) [(0, 127), (1, 69), (2, 76), (3, 70)])
+    then Err "elfqar: not an ELF image"
+  else
+    cls = io.at b 4;
+    enc = io.at b 5;
+    if cls != 1 and cls != 2 then Err "elfqar: invalid ELF class"
+    else if enc != 1 and enc != 2 then Err "elfqar: invalid ELF byte order"
+    else if cls == 2 and io.len b < 64 then Err "elfqar: truncated ELF64 header"
+    else Ok { wide = cls == 2, little = enc == 1, machine = num io b (enc == 1) 18 2 }.
+
+word e = if e.wide then 8 else 4.
+
+# an address-sized field; 64-bit values at or above 2^62 do not fit every
+# runtime's Int and are refused
+addr io b e off =
+  if not (within io b off (word e)) then Err "elfqar: an ELF field at 0x{hex off} lies outside the file"
+  else if not e.wide then Ok (num io b e.little off 4)
+  else
+    high = num io b e.little (if e.little then off + 4 else off) 4;
+    low = num io b e.little (if e.little then off else off + 4) 4;
+    if high >= 1073741824 then Err "elfqar: an ELF field at 0x{hex off} is too large"
+    else Ok (high * 4294967296 + low).
+
+u16 io b e off = num io b e.little off 2.
+u32 io b e off = num io b e.little off 4.
+
+architecture io b = ident io b |> R.andThen (fn e -> case e.machine of
+    62 -> Ok "x86_64"
+  | 183 -> Ok "aarch64"
+  | 243 -> Ok (if e.wide then "riscv64" else "riscv32")
+  | m -> Err "elfqar: unsupported ELF machine {m}").
+
+# ---- program headers: the flattened image ---------------------------------------------
+segments io b e =
+  (phoffAt, sizeAt, countAt, least) = if e.wide then (32, 54, 56, 56) else (28, 42, 44, 32);
+  addr io b e phoffAt |> R.andThen (fn phoff ->
+    size = u16 io b e sizeAt;
+    count = u16 io b e countAt;
+    if not (within io b phoff (size * count) and (count == 0 or size >= least))
+      then Err "elfqar: program headers outside the file"
+    else
+      loads = indices count |> L.map (fn i -> phoff + i * size) |> L.filter (fn o -> u32 io b e o == ptLoad);
+      R.traverse (segment io b e) loads |> R.andThen (fn segs ->
+        kept = L.filter (fn g -> g.memsz != 0) segs;
+        if L.any (fn g -> g.filesz > g.memsz or not (within io b g.offset g.filesz)) kept
+          then Err "elfqar: a PT_LOAD segment lies outside the file or exceeds its memory size"
+          else Ok kept)).
+
+segment io b e o =
+  (offAt, vaddrAt, fileAt, memAt, flagsAt) = if e.wide then (8, 16, 32, 40, 4) else (4, 8, 16, 20, 24);
+  R.traverse (fn d -> addr io b e (o + d)) [offAt, vaddrAt, fileAt, memAt] |> R.andThen (fn fs -> case fs of
+      off :: vaddr :: filesz :: memsz :: Nil -> Ok { flags = u32 io b e (o + flagsAt), offset = off, vaddr = vaddr, filesz = filesz, memsz = memsz }
+    | _ -> Err "elfqar: invalid PT_LOAD").
+
+# PT_LOADs -> { base, entry, execsz, rwoff, image, memsz }: the bytes up to the
+# last file byte, gaps zero-filled; the bss tail past it is the loader's to zero
+flatten io b =
+  ident io b |> R.andThen (fn e ->
+    segments io b e |> R.andThen (fn segs ->
+      addr io b e 24 |> R.andThen (fn entry -> case L.sortBy Ord.int (fn g -> g.vaddr) segs of
+          Nil -> Err "elfqar: ELF has no PT_LOAD segments"
+        | first :: rest ->
+            sorted = first :: rest;
+            base = first.vaddr;
+            memsz = L.fold (fn m g -> if g.vaddr + g.memsz > m then g.vaddr + g.memsz else m) 0 sorted - base;
+            execsz = L.fold (fn m g -> if band g.flags pfX != 0 and g.vaddr + g.filesz - base > m then g.vaddr + g.filesz - base else m) 0 sorted;
+            rwoff = L.fold (fn m g -> if band g.flags pfW != 0 and g.vaddr - base < m then g.vaddr - base else m) memsz sorted;
+            if entry < base or entry >= base + memsz then Err "elfqar: e_entry outside the loadable span"
+            else
+              filed = L.filter (fn g -> g.filesz > 0) sorted;
+              R.foldM (fn st g -> (cursor, parts) = st; at = g.vaddr - base;
+                  if at < cursor then Err "elfqar: PT_LOAD segments overlap"
+                  else Ok (at + g.filesz, io.slice b g.offset g.filesz :: io.zeros (at - cursor) :: parts))
+                (0, Nil) filed
+              |> R.map (fn st -> (_, parts) = st;
+                  { base = base, entry = entry - base, execsz = execsz, rwoff = rwoff,
+                    image = io.concat (L.reverse parts), memsz = memsz })))).
+
+# ---- sections and symbols -------------------------------------------------------------
+sections io b e =
+  (shoffAt, sizeAt, countAt, least) = if e.wide then (40, 58, 60, 64) else (32, 46, 48, 40);
+  addr io b e shoffAt |> R.andThen (fn shoff ->
+    size = u16 io b e sizeAt;
+    count = u16 io b e countAt;
+    if not (within io b shoff (size * count) and (count == 0 or size >= least))
+      then Err "elfqar: section headers outside the file"
+      else R.traverse (fn i -> section io b e i (shoff + i * size)) (indices count)).
+
+section io b e i o =
+  (flagsAt, addrAt, offAt, sizeAt, linkAt, infoAt, entAt) =
+    if e.wide then (8, 16, 24, 32, 40, 44, 56) else (8, 12, 16, 20, 24, 28, 36);
+  R.traverse (fn d -> addr io b e (o + d)) [flagsAt, addrAt, offAt, sizeAt, entAt] |> R.andThen (fn fs -> case fs of
+      flags :: at :: off :: sz :: entsz :: Nil ->
+        typ = u32 io b e (o + 4);
+        if typ != shtNobits and not (within io b off sz) then Err "elfqar: section {i} lies outside the file"
+        else Ok { typ = typ, flags = flags, addr = at, off = off, size = sz,
+                  link = u32 io b e (o + linkAt), info = u32 io b e (o + infoAt), entsz = entsz }
+    | _ -> Err "elfqar: invalid section header").
+
+symSize e = if e.wide then 24 else 16.
+
+# every symbol of the static symbol tables, in table order:
+# { name, value, size, shndx, bind }
+symbols io b = symbolsWhere io b (fn bind shndx -> True).
+
+# the symbols `accept bind shndx` selects; only their names are decoded
+symbolsWhere io b accept =
+  ident io b |> R.andThen (fn e ->
+    sections io b e |> R.andThen (fn secs ->
+      secs |> L.filter (fn s -> s.typ == shtSymtab)
+      |> R.traverse (symTable io b e secs accept)
+      |> R.map L.concat)).
+
+symTable io b e secs accept sec =
+  (infoAt, shndxAt) = if e.wide then (4, 6) else (12, 14);
+  if sec.entsz < symSize e then Err "elfqar: invalid symbol table entry size"
+  else case L.get sec.link secs of
+      O.None -> Err "elfqar: a symbol table names a missing string table"
+    | O.Some strtab ->
+        if not (within io b sec.off ((sec.size / sec.entsz) * sec.entsz)) then Err "elfqar: a symbol table lies outside the file"
+        else indices (sec.size / sec.entsz)
+          |> L.map (fn k -> sec.off + k * sec.entsz)
+          |> L.filter (fn o -> accept (io.at b (o + infoAt) / 16) (u16 io b e (o + shndxAt)))
+          |> R.traverse (symbol io b e strtab).
+
+symbol io b e strtab o =
+  (valueAt, sizeAt, infoAt, shndxAt) = if e.wide then (8, 16, 4, 6) else (4, 8, 12, 14);
+  start = strtab.off + u32 io b e o;
+  stop = if start < io.len b then io.nul b start else 0 - 1;
+  if stop < 0 or start >= strtab.off + strtab.size then Err "elfqar: a symbol name lies outside its string table"
+  else case (addr io b e (o + valueAt), addr io b e (o + sizeAt)) of
+      (Ok value, Ok size) -> Ok { name = io.str b start (stop - start), value = value, size = size,
+                                  shndx = u16 io b e (o + shndxAt), bind = io.at b (o + infoAt) / 16 }
+    | (Err why, _) -> Err why
+    | (_, Err why) -> Err why.

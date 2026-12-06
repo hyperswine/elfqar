@@ -1,0 +1,103 @@
+# reloc.fpr -- the relocation rules: which words of a flattened image hold
+# absolute addresses (from an ELF linked with --emit-relocs), and the check
+# that a second link at another address moved exactly those words.
+
+E = use "elf".
+L = use "std/list".
+O = use "std/option".
+R = use "std/result".
+Ord = use "std/order".
+S = use "std/string".
+
+# (architecture, the absolute address-word type, the types that need no fixup)
+rules machine wide = case machine of
+    243 -> Ok ("RISC-V", (if wide then 2 else 1), [0, 16, 17, 18, 19, 23, 24, 25, 33, 34, 35, 36, 37, 38, 39, 40,
+                                                   43, 44, 45, 51, 52, 53, 54, 55, 56, 57])
+  | 183 -> Ok ("AArch64", 257, [0, 260, 261, 262, 273, 274, 275, 276, 277, 278, 284, 285, 286, 299,
+                                279, 280, 282, 283])
+  | 62 -> Ok ("x86-64", 1, [0, 2, 4, 24])
+  | m -> Err "elfqar: no relocation rules for ELF machine {m}".
+
+dedupSorted xs = L.fold (fn acc x -> case acc of y :: _ -> (if x == y then acc else x :: acc) | Nil -> [x]) Nil xs |> L.reverse.
+
+# the offsets (from base) of every address word inside the image, ascending
+offsets io b base imagesz =
+  E.ident io b |> R.andThen (fn e ->
+    rules e.machine e.wide |> R.andThen (fn rule ->
+      E.sections io b e |> R.andThen (fn secs ->
+        secs |> L.filter (fn s -> s.typ == E.shtRela)
+        |> R.foldM (fn st sec -> relaSection io b e secs base imagesz rule sec st) (Nil, 0, 0, Nil)
+        |> R.andThen (fn st -> (offs, refused, first, kinds) = st;
+            (arch, _, _) = rule;
+            if refused == 0 then Ok (offs |> L.sortWith Ord.int |> dedupSorted)
+            else
+              kindStr = kinds |> L.map (fn k -> "{k}") |> L.sortWith Ord.string |> dedupSorted |> S.join ", ";
+              Err "elfqar: {refused} relocation(s) bind this image to its link address ({arch} types {kindStr}; first at 0x{E.hex first}) -- it cannot be moved")))).
+
+relaSection io b e secs base imagesz rule sec st =
+  case (L.get sec.info secs, L.get sec.link secs) of
+      (O.Some target, O.Some symtab) ->
+        w = E.word e;
+        if band target.flags E.shfAlloc == 0 then Ok st
+        else if sec.entsz < 3 * w or symtab.entsz < E.symSize e then Err "elfqar: invalid relocation or symbol entry size"
+        else if sec.size - (sec.size / sec.entsz) * sec.entsz != 0 then Err "elfqar: partial ELF relocation section"
+        else R.foldM (fn acc k -> relaEntry io b e symtab base imagesz rule (sec.off + k * sec.entsz) acc) st (E.indices (sec.size / sec.entsz))
+    | _ -> Err "elfqar: a relocation section names a missing section".
+
+relaEntry io b e symtab base imagesz rule pos st =
+  (_, abs, free) = rule;
+  info = E.u32 io b e (pos + E.word e);
+  (kind, sym) = if not e.wide then (band info 255, info / 256)
+                else if e.little then (E.u32 io b e (pos + 8), E.u32 io b e (pos + 12))
+                else (E.u32 io b e (pos + 12), E.u32 io b e (pos + 8));
+  if sym >= symtab.size / symtab.entsz then Err "elfqar: a relocation names a missing symbol"
+  else if L.member kind free then Ok st
+  else
+    shndx = E.u16 io b e (symtab.off + sym * symtab.entsz + (if e.wide then 6 else 14));
+    if shndx == E.shnAbs then Ok st
+    else E.addr io b e pos |> R.andThen (fn roffset -> relaKeep imagesz (E.word e) abs kind shndx (roffset - base) roffset st).
+
+relaKeep imagesz w abs kind shndx at roffset st =
+  (offs, refused, first, kinds) = st;
+  if kind == abs and shndx != E.shnUndef then
+    (if at < 0 or at > imagesz - w then Err "elfqar: an address word at 0x{E.hex roffset} lies outside the image's file bytes"
+     else Ok (at :: offs, refused, first, kinds))
+  else Ok (offs, refused + 1, (if refused == 0 then roffset else first), kind :: kinds).
+
+# a mod m in 0..m-1, whichever way the runtime rounds division
+modulo a m = r = a - (a / m) * m; if r < 0 then r + m else r.
+
+le32 io b o = L.fold (fn acc i -> acc * 256 + io.at b (o + 3 - i)) 0 (E.indices 4).
+
+# the word at o of `other` minus the one in `image` is delta, modulo 2^(8 word);
+# 64-bit words are compared a half at a time so no runtime's Int overflows
+movedWord io image other o delta w =
+  radix = 4294967296;
+  low = le32 io other o - le32 io image o;
+  if w == 4 then modulo low radix == modulo delta radix
+  else
+    high = le32 io other (o + 4) - le32 io image (o + 4);
+    rem = modulo delta radix;
+    quot = (delta - rem) / radix;
+    carry = if low < 0 then 1 else 0;
+    low + carry * radix == rem and high - carry == quot.
+
+# The same image linked `delta` higher must differ from this one only inside
+# the relocated words, each by exactly delta: the offset list is complete.
+checkMoved io image other relocs delta w =
+  size = io.len image;
+  if io.len other != size then Err "elfqar: the two links differ in size"
+  else
+    ordered = R.foldM (fn cursor o ->
+        if o < cursor or o > size - w then Err "elfqar: invalid relocation offset {o}"
+        else if not (movedWord io image other o delta w) then Err "elfqar: the word at 0x{E.hex o} did not move by {delta}"
+        else Ok (o + w)) 0 relocs;
+    ordered |> R.andThen (fn u ->
+      R.foldM (fn rs d -> uncovered rs d w) relocs (io.differences image other) |> R.map (fn u2 -> Unit)).
+
+# relocs ascending; drop the words wholly below d, then d must fall in the next
+uncovered rs d w =
+  rest = L.dropWhile (fn r -> d >= r + w) rs;
+  case rest of
+      r :: _ -> if d >= r then Ok rest else Err "elfqar: the byte at 0x{E.hex d} moves with the link address but is not in a relocated word"
+    | Nil -> Err "elfqar: the byte at 0x{E.hex d} moves with the link address but is not in a relocated word".
