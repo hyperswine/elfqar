@@ -1,0 +1,5 @@
+id = "Tiny"
+name = "Tiny"
+version = "1.0"
+loadMode = "process"
+entry = "fpr_main"
