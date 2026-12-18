@@ -12,5 +12,5 @@ Q = use "elfqar".
 
 >! case args Unit of
     ["test"] -> _ = C.live ["fpr", "sol", "tests/test.sol"]; Unit
-  | ["pack", out] -> _ = C.live ["fpr", "pkg", "pack", "elfqar", Q.version, "elfqar.fpr", "--min-fpr=0.18.0", "--out={out}"]; Unit
+  | ["pack", out] -> _ = C.live ["fpr", "pkg", "pack", "elfqar", Q.version, "elfqar.fpr", "--min-fpr=0.24.0-dev", "--out={out}"]; Unit
   | _ -> print "Usage: fpr sol project.sol test | pack <registry dir>".

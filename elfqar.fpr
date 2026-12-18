@@ -17,4 +17,4 @@
 #   u32le : Int -> b              zeros : Int -> b      sha256 : b -> String (hex)
 #   differences : b -> b -> List Int   ascending offsets where two images differ
 
-version = "0.1.0".
+version = "0.2.0".

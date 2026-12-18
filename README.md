@@ -16,7 +16,7 @@ Sol `Bytes` and on compiled-program `String`s. The three slow host helpers
 
 ## Quickstart
 
-Add it to an FP-RISC project (fpr 0.18.0 or newer):
+Add it to an FP-RISC project (fpr 0.24.0-dev or newer; elfqar 0.1.0 works with 0.18.0 to 0.23.0):
 
 ```sh
 fpr pkg add elfqar        # writes fpr-pkg.lock, installs into .fpr/deps/elfqar
