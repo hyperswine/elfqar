@@ -9,12 +9,12 @@
 B = use "std/binary".
 
 io sha256 zeros differences = {
-  len = fn s -> strlen s,
-  at = fn s o -> charAt s o,
-  slice = fn s o n -> substr s o n,
+  len = fn s -> String.len s,
+  at = fn s o -> String.at s o,
+  slice = fn s o n -> String.sub s o n,
   concat = fn xs -> strJoin "" xs,
   text = fn t -> t,
-  str = fn s o n -> substr s o n,
+  str = fn s o n -> String.sub s o n,
   nul = fn s o -> strIndexFrom "\x00" s o,
   u32le = fn n -> B.putU32le n,
   zeros = zeros,

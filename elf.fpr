@@ -24,8 +24,8 @@ stbWeak = 2.
 
 indices n = L.range 0 (n - 1).
 
-hexDigit d = substr "0123456789abcdef" d 1.
-hex n = if n < 16 then hexDigit n else L.fold (fn acc d -> strcat acc (hexDigit d)) "" (digits16 n).
+hexDigit d = String.sub "0123456789abcdef" d 1.
+hex n = if n < 16 then hexDigit n else L.fold (fn acc d -> String.cat acc (hexDigit d)) "" (digits16 n).
 digits16 n = (L.fold (fn st i -> (v, ds) = st; if v == 0 then st else (v / 16, (v - (v / 16) * 16) :: ds)) (n, Nil) (indices 16) |> snd2).
 snd2 p = (_, b) = p; b.
 

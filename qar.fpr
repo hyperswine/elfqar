@@ -56,7 +56,7 @@ write io manifest elf opts =
   E.ident io elf |> R.andThen (fn e ->
     E.flatten io elf |> R.andThen (fn img ->
       E.architecture io elf |> R.andThen (declared manifest) |> R.andThen (fn man ->
-        core = [("MANIFEST", io.text man), ("LOAD", io.text (strcat (loadText io img) opts.extra)), ("IMAGE", img.image)];
+        core = [("MANIFEST", io.text man), ("LOAD", io.text (String.cat (loadText io img) opts.extra)), ("IMAGE", img.image)];
         if not opts.relocatable then Ok (archive io core)
         else if img.base != 0 then Err "elfqar: a relocatable image must be linked at 0"
         else
@@ -68,7 +68,7 @@ write io manifest elf opts =
               relocBytes io offs |> R.andThen (fn reloc ->
                 (if opts.imports then A.importRows io elf img.base else Ok "") |> R.map (fn rows ->
                   imports = io.text rows;
-                  load = strcat (strcat (loadText io img) opts.extra) "relsha {io.sha256 (io.concat [reloc, imports])}\n";
+                  load = String.cat (String.cat (loadText io img) opts.extra) "relsha {io.sha256 (io.concat [reloc, imports])}\n";
                   parts = L.concat [[("MANIFEST", io.text man), ("LOAD", io.text load), ("IMAGE", img.image), ("RELOC", reloc)],
                                     if opts.imports then [("IMPORT", imports)] else Nil];
                   archive io parts))))))).
