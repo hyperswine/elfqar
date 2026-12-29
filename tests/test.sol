@@ -15,13 +15,13 @@ textHash t = hash (unwrap (Utf8.encode t)).
 archive manifest elf moved imports = Qar.write Io.io (readPath "{dir}/{manifest}") (at elf)
   {relocatable = moved != "", moved = (if moved == "" then O.None else O.Some (at moved)), delta = 268435456, imports = imports, extra = ""}.
 report good label detail =
-  _ = print (if good then "ok   {label}" else "FAIL {label}: {detail}");
+  print (if good then "ok   {label}" else "FAIL {label}: {detail}");
   if good then 0 else 1.
 check label result want = case result of
     Ok got -> report (got == want) label got
   | Err why -> report (want == "refused") label why.
-qa label manifest elf moved imports want = check label (case archive manifest elf moved imports of Ok b -> Ok (hash b) | Err e -> Err e) want.
-asm label result want = check label (case result of Ok t -> Ok (textHash t) | Err e -> Err e) want.
+qa label manifest elf moved imports want = check label (mapOk hash (archive manifest elf moved imports)) want.
+asm label result want = check label (mapOk textHash result) want.
 failures = List.fold (fn n x -> n + x) 0 [
   qa "rv64 plugin archive" "plug.toml" "plug64.0.elf" "plug64.0x10000000.elf" True "64fd7cd8e446943167069f5e474290605bd2d0ecc195f844f08e783184db922e",
   qa "rv64 process archive" "proc.toml" "proc64.0.elf" "proc64.0x10000000.elf" False "7d9553b4432f5d63f28ee55487b71f21fd8319545da42bff614886956c2e7552",
