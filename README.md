@@ -82,6 +82,10 @@ The fixtures in `tests/fixtures` are rebuilt from `tests/fixtures/src` with a
 RISC-V GCC (`riscv64-unknown-elf-gcc`, `-ld -m elf64lriscv` or `elf32lriscv`).
 The archive hashes match what the QOS tools wrote before elfqar.
 
+## Scripting
+
+Scripts around this project (build, test, release and other tooling) are written in [Sol](https://github.com/hyperswine/fprisc), the scripting language of the FP-RISC toolchain, and run with `sol script.sol`. Write new scripts in Sol only: no new Bash or Python scripts.
+
 ## Licence
 
 MIT, see LICENSE.
