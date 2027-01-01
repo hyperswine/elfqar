@@ -10,6 +10,9 @@ L = use "std/list".
 O = use "std/option".
 R = use "std/result".
 Ord = use "std/order".
+
+# Keep key-first call sites compatible across the Ord.by argument swap.
+byKeyOf key cmp a b = cmp (key a) (key b).
 S = use "std/string".
 
 lines xs = String.cat (S.join "\n" xs) "\n".
@@ -79,7 +82,7 @@ exported name = S.startsWith "fpr_" name
 # the export table's assembly; the last definition of a name wins
 exportTable io b =
   E.symbolsWhere io b (fn bind shndx -> bind == E.stbGlobal and shndx != E.shnUndef and shndx != E.shnAbs) |> R.map (fn syms ->
-    byNameIdx = Ord.by (fn r -> r.name) Ord.string |> Ord.thenBy (Ord.by (fn r -> r.idx) Ord.int);
+    byNameIdx = byKeyOf (fn r -> r.name) Ord.string |> Ord.thenBy (byKeyOf (fn r -> r.idx) Ord.int);
     rows = syms
       |> L.filter (fn y -> y.bind == E.stbGlobal and y.shndx != E.shnUndef and y.shndx != E.shnAbs and exported y.name)
       |> L.indexedMap (fn i y -> { name = y.name, idx = i, size = y.size })
@@ -113,5 +116,5 @@ importRows io b base =
     |> L.filter (fn y -> S.startsWith "__qosimp_" y.name and y.shndx != E.shnUndef)
     |> R.traverse (importRow base)
     |> R.map (fn rows ->
-        order = Ord.by (fn r -> r.sym) Ord.string |> Ord.thenBy (Ord.by (fn r -> r.row) Ord.string);
+        order = byKeyOf (fn r -> r.sym) Ord.string |> Ord.thenBy (byKeyOf (fn r -> r.row) Ord.string);
         rows |> L.sortWith order |> dedupBy False (fn r -> r.row) |> L.map (fn r -> String.cat r.row "\n") |> strJoin "")).
